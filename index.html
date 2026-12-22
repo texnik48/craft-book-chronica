@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Счётная книга ремесленника</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-main">
+      <h1 id="siteTitle">Счётная книга ремесленника</h1>
+      <button id="helpBtn" class="btn btn-ghost" title="Справка">?</button>
+    </div>
+
+    <div class="crafts-bar" id="craftsBar"></div>
+
+    <div class="controls-bar">
+      <input type="search" id="searchInput" placeholder="Поиск по названию или составу...">
+      <select id="typeFilter">
+        <option value="all">Вид: Все</option>
+      </select>
+      <select id="sortSelect">
+        <option value="default">Сортировка: По умолчанию</option>
+        <option value="name">По названию (А–Я)</option>
+        <option value="price_asc">Сначала дешевле</option>
+        <option value="price_desc">Сначала дороже</option>
+      </select>
+      <button id="toggleGroupsBtn" class="btn btn-secondary">Свернуть группы</button>
+      <button id="newRecipeBtn" class="btn">+ Новый рецепт</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <main class="main-col">
+      <nav class="tabs" id="mainTabs">
+        <button class="tab active" data-tab="recipes">Рецепты</button>
+        <button class="tab" data-tab="prices">Цены и ресурсы</button>
+        <button class="tab" data-tab="calc">Расчёт заказа</button>
+        <button class="tab" data-tab="journal">Журнал</button>
+        <button class="tab" data-tab="data">Данные</button>
+      </nav>
+
+      <section id="tabContent" class="tab-content"></section>
+    </main>
+
+    <aside class="order-sidebar" id="orderSidebar"></aside>
+  </div>
+
+  <!-- Модалка редактирования рецепта / заготовки -->
+  <div id="itemModal" class="modal hidden">
+    <div class="modal-box modal-lg">
+      <div class="modal-header">
+        <h3 id="itemModalTitle">Редактирование</h3>
+        <button id="closeItemModalBtn" class="btn btn-ghost">✕</button>
+      </div>
+      <div id="itemModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Модалка справки -->
+  <div id="helpModal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>Краткая справка</h3>
+        <button id="closeHelpBtn" class="btn btn-ghost">✕</button>
+      </div>
+      <div class="modal-body">
+        <ul>
+          <li><strong>Рецепты:</strong> жмите <code>+ Новый рецепт</code> или <code>✎</code> у строки, чтобы менять состав в ресурсах и плату в грошах.</li>
+          <li><strong>Себест. (1 шт.):</strong> число в поле можно перебить вручную прямо в таблице рецептов (кнопка <code>↺</code> вернёт авторасчёт).</li>
+          <li><strong>Цены и ресурсы:</strong> здесь задаются цены сырья, добавляются новые ресурсы и заготовки.</li>
+          <li><strong>Расчёт заказа:</strong> учитывает и ресурсы, и денежные затраты в грошах на сам крафт.</li>
+          <li><strong>Данные:</strong> кнопка <code>Скачать data.js</code> сохранит всё, что вы настроили на сайте, в готовый файл кода.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div id="tooltip" class="tooltip hidden"></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
