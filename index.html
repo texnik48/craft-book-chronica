@@ -16,7 +16,7 @@
     <div class="crafts-bar" id="craftsBar"></div>
 
     <div class="controls-bar">
-      <input type="search" id="searchInput" placeholder="Поиск по названию или составу...">
+      <input type="search" id="searchInput" placeholder="Поиск по названию или ресурсам...">
       <select id="typeFilter">
         <option value="all">Вид: Все</option>
       </select>
@@ -27,15 +27,15 @@
         <option value="price_desc">Сначала дороже</option>
       </select>
       <button id="toggleGroupsBtn" class="btn btn-secondary">Свернуть группы</button>
-      <button id="newRecipeBtn" class="btn">+ Новый рецепт</button>
+      <button id="newRecipeBtn" class="btn">+ Новый крафт</button>
     </div>
   </header>
 
   <div class="workspace">
     <main class="main-col">
       <nav class="tabs" id="mainTabs">
-        <button class="tab active" data-tab="recipes">Рецепты</button>
-        <button class="tab" data-tab="prices">Цены и ресурсы</button>
+        <button class="tab active" data-tab="recipes">Крафты</button>
+        <button class="tab" data-tab="prices">Цены ресурсов</button>
         <button class="tab" data-tab="calc">Расчёт заказа</button>
         <button class="tab" data-tab="journal">Журнал</button>
         <button class="tab" data-tab="data">Данные</button>
@@ -47,7 +47,8 @@
     <aside class="order-sidebar" id="orderSidebar"></aside>
   </div>
 
-  <!-- Модалка редактирования рецепта / заготовки -->
+  <datalist id="resourcesDatalist"></datalist>
+
   <div id="itemModal" class="modal hidden">
     <div class="modal-box modal-lg">
       <div class="modal-header">
@@ -58,7 +59,6 @@
     </div>
   </div>
 
-  <!-- Модалка справки -->
   <div id="helpModal" class="modal hidden">
     <div class="modal-box">
       <div class="modal-header">
@@ -67,11 +67,9 @@
       </div>
       <div class="modal-body">
         <ul>
-          <li><strong>Рецепты:</strong> жмите <code>+ Новый рецепт</code> или <code>✎</code> у строки, чтобы менять состав в ресурсах и плату в грошах.</li>
-          <li><strong>Себест. (1 шт.):</strong> число в поле можно перебить вручную прямо в таблице рецептов (кнопка <code>↺</code> вернёт авторасчёт).</li>
-          <li><strong>Цены и ресурсы:</strong> здесь задаются цены сырья, добавляются новые ресурсы и заготовки.</li>
-          <li><strong>Расчёт заказа:</strong> учитывает и ресурсы, и денежные затраты в грошах на сам крафт.</li>
-          <li><strong>Данные:</strong> кнопка <code>Скачать data.js</code> сохранит всё, что вы настроили на сайте, в готовый файл кода.</li>
+          <li><strong>Крафты:</strong> прямо в таблице можно добавлять/удалять ресурсы кнопками <code>+ ресурс</code> и <code>✕</code>, а также вручную вписывать стоимость создания в грошах в столбец <code>Крафт (гр.)</code>.</li>
+          <li><strong>Цены ресурсов:</strong> по умолчанию все ресурсы стоят <code>0</code>. Если нужно, чтобы цена ресурсов тоже прибавлялась к крафту — задайте им цену здесь.</li>
+          <li><strong>Сохранение на GitHub:</strong> после заполнения зайдите во вкладку <strong>Данные → Скачать data.js</strong> и загрузите файл в репозиторий GitHub.</li>
         </ul>
       </div>
     </div>

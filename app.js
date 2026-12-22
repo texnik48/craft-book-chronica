@@ -1,11 +1,12 @@
 (() => {
   const BASE_DATA = window.CRAFT_DATA;
-  const STORAGE_KEY = 'craft_ledger_v2';
+  const STORAGE_KEY = 'craft_ledger_v3';
 
   let matsMap = {};
   let interMap = {};
   let recipesMap = {};
   let craftsMap = {};
+  let inlineAddFor = null;
 
   function esc(str) {
     return String(str ?? '').replace(/[&<>"']/g, s => ({
@@ -50,6 +51,7 @@
     catalog.intermediates.forEach(i => { marketPrices[i.id] = i.defaultMarketPrice ?? 0; });
     const firstOrder = makeOrder(1);
     return {
+      catalogVersion: catalog.version ?? 1,
       catalog,
       activeCraft: 'all',
       activeTab: 'recipes',
@@ -58,7 +60,7 @@
       sortBy: 'default',
       allCollapsed: false,
       collapsedGroups: {},
-      markup: catalog.defaultMarkup ?? 20,
+      markup: catalog.defaultMarkup ?? 0,
       prices,
       marketPrices,
       warehouse: {},
@@ -76,9 +78,21 @@
       const parsed = JSON.parse(raw);
       const def = defaultState();
       const merged = { ...def, ...parsed };
-      if (!merged.catalog || !Array.isArray(merged.catalog.recipes)) merged.catalog = def.catalog;
-      merged.prices = { ...def.prices, ...(parsed.prices || {}) };
-      merged.marketPrices = { ...def.marketPrices, ...(parsed.marketPrices || {}) };
+
+      const baseVersion = BASE_DATA.version ?? 1;
+      if ((merged.catalogVersion ?? 0) < baseVersion || !merged.catalog || !Array.isArray(merged.catalog.recipes)) {
+        merged.catalog = clone(BASE_DATA);
+        merged.catalogVersion = baseVersion;
+        merged.markup = BASE_DATA.defaultMarkup ?? 0;
+        merged.prices = {};
+        BASE_DATA.materials.forEach(m => { merged.prices[m.id] = m.defaultPrice ?? 0; });
+        merged.marketPrices = {};
+        BASE_DATA.intermediates.forEach(i => { merged.marketPrices[i.id] = i.defaultMarketPrice ?? 0; });
+      } else {
+        merged.prices = { ...def.prices, ...(parsed.prices || {}) };
+        merged.marketPrices = { ...def.marketPrices, ...(parsed.marketPrices || {}) };
+      }
+
       if (!Array.isArray(merged.orders) || !merged.orders.length) {
         const o = makeOrder(1);
         merged.orders = [o];
@@ -101,6 +115,14 @@
     interMap = Object.fromEntries(c.intermediates.map(i => [i.id, { ...i, kind: 'inter' }]));
     recipesMap = Object.fromEntries(c.recipes.map(r => [r.id, { ...r, kind: 'recipe' }]));
     craftsMap = Object.fromEntries(c.crafts.map(cr => [cr.id, cr.name]));
+
+    const dl = document.getElementById('resourcesDatalist');
+    if (dl) {
+      dl.innerHTML = [
+        ...c.materials.map(m => `<option value="${esc(m.name)}">`),
+        ...c.intermediates.map(i => `<option value="${esc(i.name)}">`)
+      ].join('');
+    }
   }
   rebuildMaps();
 
@@ -116,7 +138,6 @@
     return state.orders.find(o => o.id === state.activeOrderId) || state.orders[0];
   }
 
-  // Расчёт себестоимости 1 шт. (авто: ресурсы + плата в грошах за крафт)
   function autoUnitCost(id, visited = new Set()) {
     if (matsMap[id]) return Number(state.prices[id]) || 0;
     const item = interMap[id] || recipesMap[id];
@@ -139,7 +160,6 @@
     return autoUnitCost(id, visited);
   }
 
-  // Доля ресурсов в себестоимости 1 шт. (для корректного вычета «Всё сырьё от заказчика»)
   function unitResourceCost(id, visited = new Set()) {
     if (matsMap[id]) return Number(state.prices[id]) || 0;
     const item = interMap[id] || recipesMap[id];
@@ -155,7 +175,6 @@
     return unitCost(recipe.id) * (1 + (Number(state.markup) || 0) / 100);
   }
 
-  // Расчёт потребностей заказа (ресурсы + денежные затраты в грошах)
   function computeOrderMaterials(order) {
     const step1 = {};
     const directRaw = {};
@@ -290,7 +309,6 @@
     return { costSum, resourceOnlySum, laborSum, grossTotal, custDiscount, calculatedPrice, finalPrice };
   }
 
-  // ---- Верхняя панель ----
   function renderTopBar() {
     const D = state.catalog;
     document.getElementById('siteTitle').textContent = D.title;
@@ -316,7 +334,7 @@
     document.getElementById('toggleGroupsBtn').textContent = state.allCollapsed ? 'Развернуть группы' : 'Свернуть группы';
   }
 
-  // ---- Вкладка: Рецепты ----
+  // ---- Вкладка: Крафты ----
   function renderRecipesTab() {
     const D = state.catalog;
     const q = state.search.trim().toLowerCase();
@@ -335,7 +353,7 @@
     if (state.sortBy === 'price_desc') list.sort((a, b) => unitSellPrice(b) - unitSellPrice(a));
 
     if (!list.length) {
-      return `<div class="card muted">Рецептов нет. Нажмите <strong>«+ Новый рецепт»</strong> сверху, чтобы добавить.</div>`;
+      return `<div class="card muted">Крафтов пока нет. Нажмите <strong>«+ Новый крафт»</strong> сверху, чтобы добавить свои предметы.</div>`;
     }
 
     const groups = {};
@@ -348,35 +366,52 @@
     return Object.entries(groups).map(([gName, items]) => {
       const isCol = !!state.collapsedGroups[gName];
       const rows = items.map(r => {
-        const cost = unitCost(r.id);
         const sell = unitSellPrice(r);
-        const isManual = r.manualUnitCost !== null && r.manualUnitCost !== undefined && r.manualUnitCost !== '';
-        const ingParts = (r.ingredients || []).map(i => `${esc(getItem(i.id)?.name || i.id)} ×${i.qty}`);
-        if ((Number(r.craftFee) || 0) > 0) ingParts.push(`<strong>+${fmt(r.craftFee)} ${esc(D.currency)}</strong>`);
-        const ingText = ingParts.length ? ingParts.join(', ') : '<span class="muted">только в грошах</span>';
+        const resOnly = unitResourceCost(r.id);
+
+        const chips = (r.ingredients || []).map((ing, idx) => `
+          <span class="res-chip">
+            ${esc(getItem(ing.id)?.name || ing.id)} ×${ing.qty}
+            <button class="res-chip-del" data-del-ing="${r.id}:${idx}" title="Убрать ресурс">✕</button>
+          </span>
+        `).join('');
+
+        const addForm = inlineAddFor === r.id ? `
+          <div class="inline-res-add">
+            <input type="text" list="resourcesDatalist" id="inlineResName" placeholder="Название ресурса" style="width:155px">
+            <input type="number" min="0.01" step="1" id="inlineResQty" class="qty-input-sm" value="1">
+            <button class="btn btn-sm" data-confirm-res="${r.id}">Ок</button>
+            <button class="btn btn-ghost btn-sm" data-cancel-res>✕</button>
+          </div>
+        ` : `<button class="btn btn-ghost btn-sm" data-open-res="${r.id}">+ ресурс</button>`;
 
         return `
           <tr>
             <td>
               <span class="recipe-name" data-recipe-id="${r.id}" style="cursor:help; border-bottom:1px dotted var(--muted)">
-                ${esc(r.name)}
+                <strong>${esc(r.name)}</strong>
               </span>
               <div class="muted">${esc(craftsMap[r.craft] || '—')} · ${esc(r.type || '—')}</div>
             </td>
-            <td>${ingText}</td>
-            <td class="num">${r.outputQty || 1} шт.</td>
-            <td class="num">
-              <input type="number" min="0" step="0.1"
-                class="qty-input ${isManual ? 'manual-active' : ''}"
-                data-manual-cost="${r.id}"
-                title="${isManual ? 'Задано вручную' : 'Авторасчёт (введите своё число, чтобы задать вручную)'}"
-                value="${fmt(cost)}">
-              ${D.currency}
-              ${isManual ? `<button class="btn btn-ghost btn-sm" data-reset-cost="${r.id}" title="Вернуть авторасчёт">↺</button>` : ''}
+            <td>
+              <div class="res-list">${chips}${inlineAddFor === r.id ? '' : addForm}</div>
+              ${inlineAddFor === r.id ? addForm : ''}
             </td>
-            <td class="num"><strong>${fmt(sell)} ${esc(D.currency)}</strong></td>
+            <td class="num">
+              <input type="number" min="1" step="1" class="qty-input-sm" data-row-output="${r.id}" value="${r.outputQty || 1}">
+              шт.
+            </td>
+            <td class="num">
+              <input type="number" min="0" step="0.1" class="qty-input" data-row-fee="${r.id}" value="${r.craftFee || 0}">
+              ${esc(D.currency)}
+              ${resOnly > 0 ? `<div class="muted">+ресурсы: ${fmt(resOnly)} ${esc(D.currency)}</div>` : ''}
+            </td>
+            <td class="num">
+              <strong>${fmt(sell)} ${esc(D.currency)}</strong>
+              ${state.markup > 0 ? `<div class="muted">+${state.markup}%</div>` : ''}
+            </td>
             <td class="num" style="white-space:nowrap">
-              <button class="btn btn-secondary btn-sm" data-edit-recipe="${r.id}" title="Редактировать ресурсы и гроши">✎</button>
+              <button class="btn btn-secondary btn-sm" data-edit-recipe="${r.id}" title="Все параметры / удалить">✎</button>
               <button class="btn btn-sm" data-add-recipe="${r.id}" title="Добавить в заказ">+</button>
             </td>
           </tr>
@@ -393,11 +428,11 @@
             <table>
               <thead>
                 <tr>
-                  <th>Изделие</th>
-                  <th>Ресурсы и плата за крафт</th>
+                  <th>Предмет</th>
+                  <th>Нужные ресурсы (на 1 крафт)</th>
                   <th class="num">Выход</th>
-                  <th class="num">Себест. (1 шт.)</th>
-                  <th class="num">Цена (+${state.markup}%)</th>
+                  <th class="num">Крафт (гр.)</th>
+                  <th class="num">Итого (1 шт.)</th>
                   <th></th>
                 </tr>
               </thead>
@@ -409,26 +444,28 @@
     }).join('');
   }
 
-  // ---- Вкладка: Цены и ресурсы ----
+  // ---- Вкладка: Цены ресурсов ----
   function renderPricesTab() {
     const D = state.catalog;
 
     const rawRows = D.materials.map(m => `
       <tr>
-        <td>${esc(m.name)}</td>
+        <td>
+          <input type="text" data-mat-name="${m.id}" value="${esc(m.name)}" style="width:100%; max-width:280px">
+        </td>
         <td class="num">
           <input type="number" min="0" step="0.1" class="qty-input" data-price-id="${m.id}" value="${state.prices[m.id] ?? 0}">
           ${esc(D.currency)}
         </td>
-        <td class="num"><button class="btn btn-ghost btn-sm" data-del-mat="${m.id}" title="Удалить сырьё">✕</button></td>
+        <td class="num"><button class="btn btn-ghost btn-sm" data-del-mat="${m.id}" title="Удалить">✕</button></td>
       </tr>
     `).join('');
 
     const interRows = D.intermediates.map(inter => {
       const craftOne = unitCost(inter.id);
       const marketOne = Number(state.marketPrices[inter.id]) || 0;
-      const feeText = (Number(inter.craftFee) || 0) > 0 ? ` · +${fmt(inter.craftFee)} ${D.currency}` : '';
-      let verdict = '<span class="muted">Укажите цену рынка</span>';
+      const feeText = (Number(inter.craftFee) || 0) > 0 ? ` · крафт: ${fmt(inter.craftFee)} ${D.currency}` : '';
+      let verdict = '<span class="muted">—</span>';
       if (marketOne > 0) {
         if (craftOne < marketOne) verdict = `<span class="good">Крафт (-${fmt(marketOne - craftOne)})</span>`;
         else if (marketOne < craftOne) verdict = `<span class="bad">Купить (-${fmt(craftOne - marketOne)})</span>`;
@@ -454,7 +491,10 @@
     return `
       <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-          <h3 style="margin:0">Наценка за работу</h3>
+          <div>
+            <h3 style="margin:0">Наценка за работу</h3>
+            <div class="muted">Добавляется сверху к стоимости крафта</div>
+          </div>
           <div>
             <label class="muted">Работа, %: </label>
             <input type="number" min="0" step="1" id="markupInput" class="qty-input" value="${state.markup}">
@@ -463,28 +503,31 @@
       </div>
 
       <div class="card">
-        <h3>Исходное сырьё</h3>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <h3 style="margin:0">Список исходного сырья</h3>
+          <button class="btn btn-danger btn-sm" id="clearMatsBtn">Очистить список</button>
+        </div>
         <div class="inline-add">
           <input type="text" id="newMatName" placeholder="Название нового сырья">
           <input type="number" min="0" step="0.1" id="newMatPrice" class="qty-input" placeholder="Цена" value="0">
           <button class="btn btn-sm" id="addMatBtn">+ Добавить сырьё</button>
         </div>
         <table>
-          <thead><tr><th>Сырьё</th><th class="num">Цена за 1 шт.</th><th></th></tr></thead>
-          <tbody>${rawRows}</tbody>
+          <thead><tr><th>Название (можно менять прямо здесь)</th><th class="num">Цена за 1 шт.</th><th></th></tr></thead>
+          <tbody>${rawRows || '<tr><td colspan="3" class="muted">Список сырья пуст. Добавьте своё выше.</td></tr>'}</tbody>
         </table>
       </div>
 
       <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-          <h3 style="margin:0">Заготовки: крафтить или купить на рынке</h3>
+          <h3 style="margin:0">Заготовки (составные ресурсы)</h3>
           <button class="btn btn-sm" id="newInterBtn">+ Новая заготовка</button>
         </div>
         <table>
           <thead>
             <tr>
               <th>Заготовка</th>
-              <th class="num">Крафт (1 шт.)</th>
+              <th class="num">Себест. (1 шт.)</th>
               <th class="num">Рынок (1 шт.)</th>
               <th class="num">Выгоднее</th>
               <th></th>
@@ -501,7 +544,7 @@
     const D = state.catalog;
     const order = getOrder();
     if (!order.items.length) {
-      return `<div class="card muted">Добавьте изделия в заказ справа, чтобы увидеть расчёт сырья, заготовок и грошей.</div>`;
+      return `<div class="card muted">Добавьте крафты в заказ справа, чтобы увидеть список нужных ресурсов и грошей.</div>`;
     }
 
     const { step1Rows, step2Rows, craftFeeTotal } = computeOrderMaterials(order);
@@ -572,43 +615,43 @@
     return `
       <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-          <h3 style="margin:0">1. Сырьё и заготовки по порядку</h3>
+          <h3 style="margin:0">1. Ресурсы и заготовки по порядку</h3>
           ${order.stockDelta
             ? `<button class="btn btn-secondary btn-sm" id="undoStockBtn">Отменить списание со склада</button>`
             : `<button class="btn btn-sm" id="execStockBtn">Заказ выполнен (списать со склада)</button>`}
         </div>
-        ${craftFeeTotal > 0 ? `<p style="margin:0 0 10px">Денежная плата за крафт (помимо ресурсов): <strong>${fmt(craftFeeTotal)} ${esc(D.currency)}</strong></p>` : ''}
+        <p style="margin:0 0 10px">Стоимость создания в грошах: <strong>${fmt(craftFeeTotal)} ${esc(D.currency)}</strong></p>
         <table>
           <thead>
             <tr>
-              <th>Позиция (галка = учитывать)</th>
+              <th>Ресурс (галка = учитывать)</th>
               <th class="num">Всего</th>
               <th class="num">Есть (зак.+скл.)</th>
               <th class="num">Сделать / докупить</th>
             </tr>
           </thead>
-          <tbody>${step1Html || '<tr><td colspan="4" class="muted">Ресурсы не требуются (крафт только за гроши).</td></tr>'}</tbody>
+          <tbody>${step1Html || '<tr><td colspan="4" class="muted">Ресурсы не требуются.</td></tr>'}</tbody>
         </table>
       </div>
 
       <div class="card">
-        <h3>2. Итого по исходному сырью</h3>
+        <h3>2. Итого по исходным ресурсам</h3>
         <table>
           <thead>
             <tr>
-              <th>Исходное сырьё</th>
+              <th>Ресурс</th>
               <th class="num">Всего нужно</th>
               <th class="num">Есть (зак.+скл.)</th>
               <th class="num">Докупить</th>
             </tr>
           </thead>
-          <tbody>${step2Html || '<tr><td colspan="4" class="muted">Исходное сырьё не требуется.</td></tr>'}</tbody>
+          <tbody>${step2Html || '<tr><td colspan="4" class="muted">Исходные ресурсы не требуются.</td></tr>'}</tbody>
         </table>
       </div>
 
       <div class="two-cols">
         <div class="card">
-          <h3>Сырьё от заказчика</h3>
+          <h3>Ресурсы от заказчика</h3>
           ${order.custAll ? '<p class="muted">Включён режим «Всё сырьё от заказчика».</p>' : ''}
           <table><tbody>${custInputs || '<tr><td class="muted">Нет ресурсов в заказе.</td></tr>'}</tbody></table>
         </div>
@@ -654,7 +697,7 @@
           </div>
           <div>
             Выручка: <strong>${fmt(sumTotal)} ${esc(D.currency)}</strong> ·
-            За работу: <strong class="good">${fmt(sumLabor)} ${esc(D.currency)}</strong>
+            Работа: <strong class="good">${fmt(sumLabor)} ${esc(D.currency)}</strong>
           </div>
         </div>
         <table>
@@ -678,16 +721,23 @@
   function renderDataTab() {
     return `
       <div class="card">
-        <h3>Сохранение и перенос</h3>
-        <p class="muted">Все введённые рецепты, ресурсы и цены сохраняются в браузере автоматически. Чтобы зафиксировать настроенные значения прямо в коде сайта (для публикации на GitHub Pages), нажмите <strong>«Скачать data.js»</strong> и замените файл в папке проекта.</p>
+        <h3>Сохранение значений на GitHub</h3>
+        <p class="muted">Всё, что вы ввели, сохраняется в браузере автоматически. Чтобы перенести ваши крафты, ресурсы и цены на сайт для всех — нажмите <strong>«Скачать data.js»</strong> и загрузите файл в репозиторий на GitHub (с заменой).</p>
         <div class="actions-row">
           <button class="btn" id="downloadDataJsBtn">Скачать data.js</button>
-          <button class="btn btn-secondary" id="exportJsonBtn">Экспортировать JSON (всё)</button>
+          <button class="btn btn-secondary" id="exportJsonBtn">Экспортировать JSON (резерв)</button>
           <label class="btn btn-secondary" style="cursor:pointer">
             Импортировать JSON
             <input type="file" id="importJsonInput" accept=".json" hidden>
           </label>
-          <button class="btn btn-danger" id="resetDataBtn">Сбросить всё к стандарту</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Очистка и сброс</h3>
+        <div class="actions-row">
+          <button class="btn btn-danger" id="clearCatalogBtn">Очистить каталог (начать с нуля)</button>
+          <button class="btn btn-secondary" id="resetDataBtn">Сбросить к data.js с сервера</button>
         </div>
       </div>
     `;
@@ -714,7 +764,7 @@
           </div>
           <div class="qty-box">
             <button class="btn btn-ghost btn-sm" data-ord-dec="${r.id}">−</button>
-            <input type="number" min="1" class="qty-input" style="width:52px" data-ord-qty="${r.id}" value="${entry.qty}">
+            <input type="number" min="1" class="qty-input-sm" data-ord-qty="${r.id}" value="${entry.qty}">
             <button class="btn btn-ghost btn-sm" data-ord-inc="${r.id}">+</button>
             <button class="btn btn-ghost btn-sm" data-ord-rem="${r.id}">✕</button>
           </div>
@@ -756,18 +806,18 @@
       </div>
 
       <div class="checks-row">
-        <label><input type="checkbox" id="ordCustAll" ${order.custAll ? 'checked' : ''}> Всё сырьё от заказчика</label>
+        <label><input type="checkbox" id="ordCustAll" ${order.custAll ? 'checked' : ''}> Все ресурсы от заказчика</label>
         <label><input type="checkbox" id="ordDelivered" ${order.delivered ? 'checked' : ''}> Отдан заказчику (в журнал)</label>
       </div>
 
       <div class="order-items">
-        ${itemsHtml || '<div class="muted">Список заказа пуст. Нажмите + на нужном рецепте.</div>'}
+        ${itemsHtml || '<div class="muted">Список заказа пуст. Нажмите + на нужном крафте.</div>'}
       </div>
 
       <div class="price-box">
-        <div class="price-row"><span>Себестоимость:</span><span>${fmt(pricing.costSum)} ${esc(D.currency)}</span></div>
+        <div class="price-row"><span>Стоимость крафта + ресурсов:</span><span>${fmt(pricing.costSum)} ${esc(D.currency)}</span></div>
         <div class="price-row"><span>Работа (${state.markup}%):</span><span>${fmt(pricing.laborSum)} ${esc(D.currency)}</span></div>
-        ${pricing.custDiscount > 0 ? `<div class="price-row good"><span>Сырьё заказчика:</span><span>−${fmt(pricing.custDiscount)} ${esc(D.currency)}</span></div>` : ''}
+        ${pricing.custDiscount > 0 ? `<div class="price-row good"><span>Ресурсы заказчика:</span><span>−${fmt(pricing.custDiscount)} ${esc(D.currency)}</span></div>` : ''}
         <div class="price-row price-total">
           <span>Цена:</span>
           <span>
@@ -802,7 +852,37 @@
     renderOrderSidebar();
   }
 
-  // ---- Конструктор рецептов и заготовок ----
+  function findOrCreateResourceByName(rawName) {
+    const name = rawName.trim();
+    if (!name) return null;
+    const lower = name.toLowerCase();
+    const existingMat = state.catalog.materials.find(m => m.name.toLowerCase() === lower);
+    if (existingMat) return existingMat.id;
+    const existingInter = state.catalog.intermediates.find(i => i.name.toLowerCase() === lower);
+    if (existingInter) return existingInter.id;
+
+    const id = 'mat_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+    state.catalog.materials.push({ id, name, defaultPrice: 0 });
+    state.prices[id] = 0;
+    rebuildMaps();
+    return id;
+  }
+
+  function addNewMaterialFromTab() {
+    const nameEl = document.getElementById('newMatName');
+    const priceEl = document.getElementById('newMatPrice');
+    if (!nameEl || !priceEl) return;
+    const name = nameEl.value.trim();
+    if (!name) return alert('Введите название ресурса.');
+    const price = Math.max(0, Number(priceEl.value) || 0);
+    const id = 'mat_' + Date.now();
+    state.catalog.materials.push({ id, name, defaultPrice: price });
+    state.prices[id] = price;
+    rebuildMaps(); save(); renderMain();
+    document.getElementById('newMatName')?.focus();
+  }
+
+  // ---- Модалка редактирования крафта / заготовки ----
   let modalState = null;
 
   function ingredientSelectHtml(selectedId, excludeId) {
@@ -818,7 +898,7 @@
     const D = state.catalog;
     const m = modalState;
     document.getElementById('itemModalTitle').textContent = m.isNew
-      ? (m.kind === 'recipe' ? 'Новый рецепт' : 'Новая заготовка')
+      ? (m.kind === 'recipe' ? 'Новый крафт' : 'Новая заготовка')
       : `Редактировать: ${m.data.name}`;
 
     const craftOpts = D.crafts.map(c =>
@@ -857,7 +937,7 @@
             <input type="text" id="mType" value="${esc(m.data.type)}">
           </div>
           <div class="field">
-            <label>Группа (чертёж)</label>
+            <label>Группа (раздел)</label>
             <input type="text" id="mGroup" value="${esc(m.data.group)}">
           </div>
         ` : `
@@ -870,28 +950,24 @@
           <label>Выход за крафт (шт.)</label>
           <input type="number" min="1" step="1" id="mOutputQty" value="${m.data.outputQty || 1}">
         </div>
-        <div class="field">
-          <label>Плата за крафт в грошах (доп. к ресурсам)</label>
+        <div class="field full">
+          <label>Стоимость создания в грошах (за 1 крафт, ${esc(D.currency)})</label>
           <input type="number" min="0" step="0.1" id="mCraftFee" value="${m.data.craftFee || 0}">
-        </div>
-        <div class="field">
-          <label>Ручная себестоимость 1 шт. (${esc(D.currency)}, необяз.)</label>
-          <input type="number" min="0" step="0.1" id="mManualCost" placeholder="авто по ресурсам" value="${m.data.manualUnitCost ?? ''}">
         </div>
       </div>
 
       <div style="margin-top:8px">
         <div style="display:flex; justify-content:space-between; align-items:center">
-          <strong>Стоимость в ресурсах (на 1 крафт)</strong>
+          <strong>Нужные ресурсы (на 1 крафт)</strong>
           <button class="btn btn-secondary btn-sm" id="mAddIngBtn">+ Добавить ресурс</button>
         </div>
-        <div class="editor-list">${ingRows || '<div class="muted">Ресурсы не выбраны (крафт только за гроши).</div>'}</div>
+        <div class="editor-list">${ingRows || '<div class="muted">Ресурсы не выбраны.</div>'}</div>
       </div>
 
       ${m.kind === 'recipe' ? `
         <div style="margin-top:10px">
           <div style="display:flex; justify-content:space-between; align-items:center">
-            <strong>Характеристики (для подсказки)</strong>
+            <strong>Характеристики (необязательно)</strong>
             <button class="btn btn-secondary btn-sm" id="mAddStatBtn">+ Добавить свойство</button>
           </div>
           <div class="editor-list">${statRows || '<div class="muted">Нет характеристик.</div>'}</div>
@@ -924,7 +1000,6 @@
           group: orig.group || '',
           outputQty: orig.outputQty || 1,
           craftFee: orig.craftFee || 0,
-          manualUnitCost: orig.manualUnitCost ?? '',
           marketPrice: state.marketPrices[orig.id] ?? 0,
           ingredients: clone(orig.ingredients || []),
           stats: Object.entries(orig.stats || {}).map(([k, v]) => ({ k, v }))
@@ -942,7 +1017,6 @@
           group: 'Общее',
           outputQty: 1,
           craftFee: 0,
-          manualUnitCost: '',
           marketPrice: 0,
           ingredients: [],
           stats: []
@@ -966,8 +1040,6 @@
     }
     m.data.outputQty = Math.max(1, parseInt(document.getElementById('mOutputQty').value, 10) || 1);
     m.data.craftFee = Math.max(0, Number(document.getElementById('mCraftFee').value) || 0);
-    const mc = document.getElementById('mManualCost').value;
-    m.data.manualUnitCost = mc === '' ? '' : Math.max(0, Number(mc) || 0);
   }
 
   const itemModal = document.getElementById('itemModal');
@@ -981,8 +1053,14 @@
 
     if (e.target.id === 'mAddIngBtn') {
       const firstId = state.catalog.materials[0]?.id || state.catalog.intermediates[0]?.id;
-      if (!firstId) return alert('Сначала добавьте хотя бы одно сырьё во вкладке «Цены и ресурсы».');
-      modalState.data.ingredients.push({ id: firstId, qty: 1 });
+      if (!firstId) {
+        const name = prompt('Введите название нового ресурса:');
+        if (!name || !name.trim()) return;
+        const newId = findOrCreateResourceByName(name);
+        modalState.data.ingredients.push({ id: newId, qty: 1 });
+      } else {
+        modalState.data.ingredients.push({ id: firstId, qty: 1 });
+      }
       renderItemModal();
       return;
     }
@@ -1017,7 +1095,6 @@
       const d = modalState.data;
       if (!d.name.trim()) return alert('Введите название.');
       const cleanIngs = d.ingredients.filter(i => i.id && i.qty > 0).map(i => ({ id: i.id, qty: Number(i.qty) }));
-      const manualVal = d.manualUnitCost === '' ? null : Number(d.manualUnitCost);
 
       if (modalState.kind === 'recipe') {
         const statsObj = {};
@@ -1030,7 +1107,7 @@
           group: d.group.trim() || 'Общее',
           outputQty: d.outputQty,
           craftFee: d.craftFee,
-          manualUnitCost: manualVal,
+          manualUnitCost: null,
           ingredients: cleanIngs,
           stats: statsObj
         };
@@ -1043,7 +1120,7 @@
           name: d.name.trim(),
           outputQty: d.outputQty,
           craftFee: d.craftFee,
-          manualUnitCost: manualVal,
+          manualUnitCost: null,
           defaultMarketPrice: d.marketPrice,
           ingredients: cleanIngs
         };
@@ -1128,7 +1205,55 @@
 
   const tabContent = document.getElementById('tabContent');
 
+  function confirmInlineResource(recipeId) {
+    const nameInput = document.getElementById('inlineResName');
+    const qtyInput = document.getElementById('inlineResQty');
+    if (!nameInput || !qtyInput) return;
+    const resId = findOrCreateResourceByName(nameInput.value);
+    if (!resId) return alert('Введите название ресурса.');
+    const qty = Math.max(0.01, Number(qtyInput.value) || 1);
+    const r = state.catalog.recipes.find(x => x.id === recipeId);
+    if (r) {
+      const existing = r.ingredients.find(i => i.id === resId);
+      if (existing) existing.qty += qty;
+      else r.ingredients.push({ id: resId, qty });
+      inlineAddFor = null;
+      rebuildMaps(); save(); renderMain();
+    }
+  }
+
   tabContent.addEventListener('click', e => {
+    const openRes = e.target.closest('[data-open-res]');
+    if (openRes) {
+      inlineAddFor = openRes.dataset.openRes;
+      renderMain();
+      document.getElementById('inlineResName')?.focus();
+      return;
+    }
+
+    if (e.target.hasAttribute('data-cancel-res')) {
+      inlineAddFor = null;
+      renderMain();
+      return;
+    }
+
+    const confirmRes = e.target.closest('[data-confirm-res]');
+    if (confirmRes) {
+      confirmInlineResource(confirmRes.dataset.confirmRes);
+      return;
+    }
+
+    const delIng = e.target.closest('[data-del-ing]');
+    if (delIng) {
+      const [recId, idx] = delIng.dataset.delIng.split(':');
+      const r = state.catalog.recipes.find(x => x.id === recId);
+      if (r) {
+        r.ingredients.splice(Number(idx), 1);
+        rebuildMaps(); save(); renderMain();
+      }
+      return;
+    }
+
     const addBtn = e.target.closest('[data-add-recipe]');
     if (addBtn) {
       const id = addBtn.dataset.addRecipe;
@@ -1148,22 +1273,18 @@
 
     if (e.target.id === 'newInterBtn') { openItemModal('inter'); return; }
 
-    const resetCost = e.target.closest('[data-reset-cost]');
-    if (resetCost) {
-      const r = state.catalog.recipes.find(x => x.id === resetCost.dataset.resetCost);
-      if (r) { r.manualUnitCost = null; rebuildMaps(); save(); renderMain(); }
+    if (e.target.id === 'addMatBtn') {
+      addNewMaterialFromTab();
       return;
     }
 
-    if (e.target.id === 'addMatBtn') {
-      const nameEl = document.getElementById('newMatName');
-      const priceEl = document.getElementById('newMatPrice');
-      const name = nameEl.value.trim();
-      if (!name) return alert('Введите название сырья.');
-      const price = Math.max(0, Number(priceEl.value) || 0);
-      const id = 'mat_' + Date.now();
-      state.catalog.materials.push({ id, name, defaultPrice: price });
-      state.prices[id] = price;
+    if (e.target.id === 'clearMatsBtn') {
+      if (!confirm('Очистить весь список исходного сырья?')) return;
+      const matIds = new Set(state.catalog.materials.map(m => m.id));
+      state.catalog.materials = [];
+      state.prices = {};
+      state.catalog.recipes.forEach(r => { r.ingredients = (r.ingredients || []).filter(i => !matIds.has(i.id)); });
+      state.catalog.intermediates.forEach(i => { i.ingredients = (i.ingredients || []).filter(x => !matIds.has(x.id)); });
       rebuildMaps(); save(); renderMain();
       return;
     }
@@ -1171,9 +1292,11 @@
     const delMat = e.target.closest('[data-del-mat]');
     if (delMat) {
       const id = delMat.dataset.delMat;
-      if (!confirm(`Удалить сырьё «${matsMap[id]?.name || id}»?`)) return;
+      if (!confirm(`Удалить ресурс «${matsMap[id]?.name || id}»?`)) return;
       state.catalog.materials = state.catalog.materials.filter(m => m.id !== id);
       delete state.prices[id];
+      state.catalog.recipes.forEach(r => { r.ingredients = (r.ingredients || []).filter(i => i.id !== id); });
+      state.catalog.intermediates.forEach(i => { i.ingredients = (i.ingredients || []).filter(x => x.id !== id); });
       rebuildMaps(); save(); renderMain();
       return;
     }
@@ -1240,6 +1363,7 @@
 
     if (e.target.id === 'downloadDataJsBtn') {
       const exportCatalog = clone(state.catalog);
+      exportCatalog.version = (Number(exportCatalog.version) || 1) + 1;
       exportCatalog.defaultMarkup = state.markup;
       exportCatalog.materials.forEach(m => { m.defaultPrice = state.prices[m.id] ?? m.defaultPrice ?? 0; });
       exportCatalog.intermediates.forEach(i => { i.defaultMarketPrice = state.marketPrices[i.id] ?? i.defaultMarketPrice ?? 0; });
@@ -1260,28 +1384,72 @@
       return;
     }
 
+    if (e.target.id === 'clearCatalogBtn') {
+      if (!confirm('Удалить все текущие рецепты, заготовки и ресурсы, чтобы заполнить с чистого листа?')) return;
+      state.catalog.materials = [];
+      state.catalog.intermediates = [];
+      state.catalog.recipes = [];
+      state.prices = {};
+      state.marketPrices = {};
+      state.warehouse = {};
+      state.orders.forEach(o => { o.items = []; o.custMats = {}; o.excluded = {}; });
+      rebuildMaps(); save(); renderMain();
+      return;
+    }
+
     if (e.target.id === 'resetDataBtn') {
-      if (confirm('Сбросить всё к исходному data.js?')) {
+      if (confirm('Сбросить всё к файлу data.js с сервера?')) {
         state = defaultState();
         rebuildMaps(); save(); renderMain();
       }
     }
   });
 
+  tabContent.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.target.id === 'inlineResName' || e.target.id === 'inlineResQty')) {
+      e.preventDefault();
+      if (inlineAddFor) confirmInlineResource(inlineAddFor);
+    }
+    if (e.key === 'Enter' && (e.target.id === 'newMatName' || e.target.id === 'newMatPrice')) {
+      e.preventDefault();
+      addNewMaterialFromTab();
+    }
+  });
+
   tabContent.addEventListener('change', e => {
     const order = getOrder();
 
-    if (e.target.dataset.manualCost) {
-      const r = state.catalog.recipes.find(x => x.id === e.target.dataset.manualCost);
+    if (e.target.dataset.matName) {
+      const m = state.catalog.materials.find(x => x.id === e.target.dataset.matName);
+      const val = e.target.value.trim();
+      if (m && val) {
+        m.name = val;
+        rebuildMaps(); save(); renderMain();
+      } else {
+        renderMain();
+      }
+      return;
+    }
+    if (e.target.dataset.rowFee) {
+      const r = state.catalog.recipes.find(x => x.id === e.target.dataset.rowFee);
       if (r) {
-        r.manualUnitCost = e.target.value === '' ? null : Math.max(0, Number(e.target.value) || 0);
+        r.craftFee = Math.max(0, Number(e.target.value) || 0);
+        r.manualUnitCost = null;
+        rebuildMaps(); save(); renderMain();
+      }
+      return;
+    }
+    if (e.target.dataset.rowOutput) {
+      const r = state.catalog.recipes.find(x => x.id === e.target.dataset.rowOutput);
+      if (r) {
+        r.outputQty = Math.max(1, parseInt(e.target.value, 10) || 1);
         rebuildMaps(); save(); renderMain();
       }
       return;
     }
     if (e.target.id === 'markupInput') {
       state.markup = Math.max(0, Number(e.target.value) || 0);
-      save(); renderOrderSidebar();
+      save(); renderMain();
       return;
     }
     if (e.target.dataset.priceId) {
@@ -1326,7 +1494,6 @@
     }
   });
 
-  // Тултип характеристик рецепта
   const tooltip = document.getElementById('tooltip');
   tabContent.addEventListener('mouseover', e => {
     const el = e.target.closest('[data-recipe-id]');
@@ -1346,7 +1513,6 @@
     if (e.target.closest('[data-recipe-id]')) tooltip.classList.add('hidden');
   });
 
-  // События боковой панели заказов
   const sidebar = document.getElementById('orderSidebar');
 
   sidebar.addEventListener('click', e => {
@@ -1463,7 +1629,6 @@
     save(); renderOrderSidebar();
   });
 
-  // Модалка справки
   document.getElementById('helpBtn').addEventListener('click', () => {
     document.getElementById('helpModal').classList.remove('hidden');
   });
