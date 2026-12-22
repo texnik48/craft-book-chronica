@@ -1,146 +1,83 @@
-window.CRAFT_DATA = {
-  version: 3,
-  title: 'Счётная книга ремесленника',
-  currency: 'гр.',
-  defaultMarkup: 0,
+  function computeOrderMaterials(order) {
+    const step1 = {};
+    const directRaw = {};
+    const rawTotal = {};
+    let craftFeeTotal = 0;
 
-  crafts: [
-    { id: 'smith', name: 'Кузнец' },
-    { id: 'bronnik', name: 'Бронник' },
-    { id: 'carpentry', name: 'Столярное дело' }
-  ],
+    order.items.forEach(entry => {
+      const r = recipesMap[entry.id];
+      if (!r || entry.qty <= 0) return;
+      const crafts = Math.ceil(entry.qty / (r.outputQty || 1));
+      craftFeeTotal += (Number(r.craftFee) || 0) * crafts;
 
-  materials: [
-    { id: 'iron_lom', name: 'Железный лом', defaultPrice: 3 },
-    { id: 'coal', name: 'Уголь', defaultPrice: 6 },
-    { id: 'wood', name: 'Древесина', defaultPrice: 2 },
-    { id: 'wood_log', name: 'Экзотическая древесина', defaultPrice: 8 },
-    { id: 'med', name: 'Медь', defaultPrice: 0 },
-    { id: 'ovechka', name: 'Овечья шкура', defaultPrice: 0 },
-    { id: 'svin', name: 'Свинная кожа', defaultPrice: 0 },
-    { id: 'cow', name: 'Коровья шкура', defaultPrice: 0 },
-    { id: 'kab', name: 'Шкура кабана', defaultPrice: 0 },
-    { id: 'kos', name: 'Шкура косули', defaultPrice: 0 },
-    { id: 'vol', name: 'Волчья шкура', defaultPrice: 0 }
-  ],
+      (r.ingredients || []).forEach(ing => {
+        if (!getItem(ing.id)) return;
+        const amount = ing.qty * crafts;
+        const isCraftable = !!(interMap[ing.id] || recipesMap[ing.id]);
+        if (!step1[ing.id]) step1[ing.id] = { id: ing.id, kind: isCraftable ? 'inter' : 'mat', need: 0 };
+        step1[ing.id].need += amount;
+        if (matsMap[ing.id]) {
+          directRaw[ing.id] = (directRaw[ing.id] || 0) + amount;
+        }
+      });
+    });
 
-  intermediates: [
-    {
-      id: 'iron',
-      name: 'Железо',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 20,
-      ingredients: []
-    },
-    {
-      id: 'steel',
-      name: 'Сталь',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 40,
-      ingredients: []
-    },
-    {
-      id: 'frasteel',
-      name: 'Франкфуртская сталь',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 74,
-      ingredients: []
-    },
-    {
-      id: 'tolsteel',
-      name: 'Толедская сталь',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 96,
-      ingredients: []
-    },
-    {
-      id: 'liststeel',
-      name: 'Листовая сталь',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 438,
-      ingredients: []
-    },
-    {
-      id: 'len',
-      name: 'Льняной холст',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 0,
-      ingredients: []
-    },
-    {
-      id: 'red',
-      name: 'Красная краска',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 0,
-      ingredients: []
-    },
-    {
-      id: 'gre',
-      name: 'Зеленая краска',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 0,
-      ingredients: []
-    },
-    {
-      id: 'bla',
-      name: 'Черная краска',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 0,
-      ingredients: []
-    },
-    {
-      id: 'yel',
-      name: 'Желтая краска',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 0,
-      ingredients: []
-    },
-    {
-      id: 'blu',
-      name: 'Синяя краска',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      defaultMarketPrice: 0,
-      ingredients: []
+    const step1Rows = Object.values(step1).map(row => {
+      const excluded = !!order.excluded[row.id];
+      const effNeed = excluded ? 0 : row.need;
+      const cust = order.custAll ? effNeed : (Number(order.custMats[row.id]) || 0);
+      const stock = Number(state.warehouse[row.id]) || 0;
+      const usedCust = Math.min(effNeed, cust);
+      const usedStock = Math.min(Math.max(0, effNeed - usedCust), stock);
+      const missing = Math.max(0, effNeed - usedCust - usedStock);
+
+      let crafts = 0;
+      let surplus = 0;
+      const subItems = [];
+      if (row.kind === 'inter') {
+        const inter = interMap[row.id] || recipesMap[row.id];
+        const out = inter.outputQty || 1;
+        crafts = Math.ceil(missing / out);
+        surplus = crafts * out - missing;
+        if (!excluded) craftFeeTotal += (Number(inter.craftFee) || 0) * crafts;
+        (inter.ingredients || []).forEach(sub => {
+          subItems.push({ id: sub.id, qty: sub.qty * crafts, perCraft: sub.qty });
+        });
+      }
+      return { ...row, excluded, effNeed, cust, stock, usedCust, usedStock, missing, crafts, surplus, subItems };
+    });
+
+    function addRawFrom(id, qty, visited = new Set()) {
+      if (matsMap[id]) {
+        rawTotal[id] = (rawTotal[id] || 0) + qty;
+        return;
+      }
+      const inter = interMap[id] || recipesMap[id];
+      if (!inter || visited.has(id)) return;
+      visited.add(id);
+      const crafts = Math.ceil(qty / (inter.outputQty || 1));
+      (inter.ingredients || []).forEach(sub => addRawFrom(sub.id, sub.qty * crafts, new Set(visited)));
     }
-  ],
 
-  recipes: [
-    {
-      id: 'longsword',
-      name: 'Длинный меч',
-      craft: 'smith',
-      type: 'Оружие',
-      group: 'Клинки',
-      outputQty: 1,
-      craftFee: 0,
-      manualUnitCost: null,
-      ingredients: [
-        { id: 'iron', qty: 3 },
-        { id: 'svin', qty: 1 }
-      ],
-      stats: {}
-    }
-  ]
-};
+    Object.entries(directRaw).forEach(([matId, q]) => {
+      if (!order.excluded[matId]) rawTotal[matId] = (rawTotal[matId] || 0) + q;
+    });
+
+    step1Rows.forEach(r => {
+      if (r.kind === 'inter' && r.missing > 0 && !r.excluded) {
+        const inter = interMap[r.id] || recipesMap[r.id];
+        (inter.ingredients || []).forEach(sub => addRawFrom(sub.id, sub.qty * r.crafts));
+      }
+    });
+
+    const step2Rows = Object.entries(rawTotal).map(([id, need]) => {
+      const cust = order.custAll ? need : (Number(order.custMats[id]) || 0);
+      const stock = Number(state.warehouse[id]) || 0;
+      const usedCust = Math.min(need, cust);
+      const usedStock = Math.min(Math.max(0, need - usedCust), stock);
+      const toBuy = Math.max(0, need - usedCust - usedStock);
+      return { id, need, cust, stock, usedCust, usedStock, toBuy };
+    });
+
+    return { step1Rows, step2Rows, craftFeeTotal };
+  }
