@@ -1,5 +1,5 @@
 window.CRAFT_DATA = {
-  "version": 12,
+  "version": 13,
   "title": "Счётная книга ремесленника",
   "currency": "гр.",
   "defaultMarkup": 0,
@@ -35,7 +35,7 @@ window.CRAFT_DATA = {
     {
       "id": "wood",
       "name": "Древесина",
-      "defaultPrice": 2
+      "defaultPrice": 2.5
     },
     {
       "id": "exotic_wood",
@@ -397,6 +397,20 @@ window.CRAFT_DATA = {
       "manualUnitCost": null,
       "defaultMarketPrice": 0,
       "ingredients": []
+    },
+    {
+      "id": "int_1798240029657",
+      "name": "Свиная кожа",
+      "outputQty": 1,
+      "craftFee": 1.6,
+      "manualUnitCost": null,
+      "defaultMarketPrice": 100,
+      "ingredients": [
+        {
+          "id": "boar_hide",
+          "qty": 2
+        }
+      ]
     }
   ],
   "recipes": [
